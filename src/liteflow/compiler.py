@@ -319,7 +319,7 @@ def _mark_records(schema: dict[str, object], records: frozenset[str]) -> dict[st
     }
 
 
-def _source(fn: Callable[..., object], seen: frozenset[str] = frozenset()) -> str:
+def _source(fn: Callable[..., object], aliases: dict[str, str], seen: frozenset[str] = frozenset()) -> str:
     if fn.__closure__ or "<locals>" in fn.__qualname__:
         raise ValueError(f"{fn.__name__}: closures are unsupported")
     module = ast.parse(textwrap.dedent(inspect.getsource(fn)))
@@ -335,17 +335,21 @@ def _source(fn: Callable[..., object], seen: frozenset[str] = frozenset()) -> st
         raise ValueError(f"{fn.__name__}: nested definitions are unsupported")
     definition.decorator_list = []
     globals_used = inspect.getclosurevars(fn).globals
-    helpers = tuple(
-        value
+    helpers = {
+        name: value
         for name, value in globals_used.items()
-        if name not in seen and inspect.isfunction(value) and value.__module__ == fn.__module__
-    )
+        if inspect.isfunction(value) and value.__module__ == fn.__module__
+    }
+    aliases.update({name: helper.__name__ for name, helper in helpers.items() if name != helper.__name__})
     unsupported = tuple(
         name for name, value in globals_used.items() if not inspect.isfunction(value) and not isinstance(value, type)
     )
     if unsupported:
         raise ValueError(f"{fn.__name__}: captured globals are unsupported")
-    return "\n".join((*(_source(helper, seen | {fn.__name__}) for helper in helpers), ast.unparse(definition)))
+    nested = (
+        _source(helper, aliases, seen | {fn.__name__}) for helper in helpers.values() if helper.__name__ not in seen
+    )
+    return "\n".join((*nested, ast.unparse(definition)))
 
 
 def _program(node: Python) -> dict[str, JsonValue]:
@@ -366,7 +370,9 @@ def _program(node: Python) -> dict[str, JsonValue]:
         __config__=ConfigDict(extra="forbid"),
         **{parameter.name: (hints[parameter.name], ...) for parameter in parameters},
     )
-    source = _source(node.fn) + "\n"
+    aliases: dict[str, str] = {}
+    code = _source(node.fn, aliases)
+    source = "\n".join((code, *(f"{alias} = {name}" for alias, name in aliases.items()))) + "\n"
     return TypeAdapter(dict[str, JsonValue]).validate_python(
         {
             "contract_version": "1",

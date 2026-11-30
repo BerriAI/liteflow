@@ -78,3 +78,31 @@ def test_captured_functions_are_rejected():
 
     with pytest.raises(ValueError, match="closures are unsupported"):
         compile_workflow(Workflow(name="capture", nodes=[Python(fn=captured)]))
+
+
+def tidy(text: str) -> str:
+    return text.strip()
+
+
+normalize_alias = tidy
+
+
+def prepare_aliased(text: str) -> str:
+    return normalize_alias(text)
+
+
+def prepare_through_alias(text: str) -> str:
+    return prepare_aliased(text)
+
+
+def test_helper_referenced_through_an_alias_is_bound_in_the_source():
+    bundle = compile_workflow(
+        Workflow(
+            name="aliased-helper",
+            nodes=[ChatCompletion(model="support-model", messages=Input.messages), Python(fn=prepare_through_alias)],
+        )
+    )
+    program = bundle["nodes"][1]["program"]
+    namespace: dict = {}
+    exec(program["source"], namespace)
+    assert namespace[program["function_name"]]("  draft  ") == "draft"
